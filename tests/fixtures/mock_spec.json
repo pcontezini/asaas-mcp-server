@@ -1,0 +1,58 @@
+{
+  "openapi": "3.0.0",
+  "paths": {
+    "/v3/customers": {
+      "get": {
+        "operationId": "list-customers",
+        "tags": ["Customer"],
+        "summary": "List customers",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "integer" },
+            "description": "Items per page"
+          }
+        ],
+        "responses": {}
+      }
+    },
+    "/v3/customers/{id}": {
+      "get": {
+        "operationId": "retrieve-customer",
+        "tags": ["Customer"],
+        "summary": "Get a customer",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {}
+      }
+    },
+    "/v3/payments": {
+      "post": {
+        "operationId": "create-payment",
+        "tags": ["Payment"],
+        "summary": "Create payment",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": { "value": { "type": "number" } },
+                "required": ["value"]
+              }
+            }
+          }
+        },
+        "responses": {}
+      }
+    }
+  }
+}
