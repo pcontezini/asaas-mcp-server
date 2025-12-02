@@ -126,7 +126,6 @@ const main = async () => {
 
   // Keep event loop alive for debugging; interval cleared on exit automatically.
   const keepAlive = setInterval(() => {}, 1 << 30);
-  // keepAlive referenced to avoid exit on closed stdin; Codex should close us via SIGTERM if needed.
 
   input.on("data", async (chunk: Buffer) => {
     buffer = Buffer.concat([buffer, chunk]);
@@ -170,26 +169,28 @@ const main = async () => {
           const buildInputSchema = (tool: Tool) => {
             const properties: Record<string, unknown> = {};
             const required: string[] = [];
+
             if (tool.operation.pathParams.length) {
               properties.path = { type: "object", additionalProperties: true };
               required.push("path");
             }
+
             if (tool.operation.queryParams.length) {
               properties.query = { type: "object", additionalProperties: true };
             }
-            // Always expose body key if the operation has a request body; mark required if needed.
-            if (tool.operation.requestBodyRequired) {
+
+            if (tool.operation.requestBodyRequired || tool.operation.inputSchema.properties?.body) {
               properties.body = { type: "object", additionalProperties: true };
-              required.push("body");
-            } else {
-              // allow optional body for operations without required body
-              properties.body = { type: "object", additionalProperties: true };
+              if (tool.operation.requestBodyRequired) {
+                required.push("body");
+              }
             }
+
             return {
               type: "object",
               properties,
               required: required.length ? required : undefined,
-              additionalProperties: false,
+              additionalProperties: true,
             };
           };
 
@@ -197,6 +198,7 @@ const main = async () => {
             name: t.name,
             description: t.description,
             inputSchema: buildInputSchema(t),
+            outputSchema: { type: "object", additionalProperties: true },
           }));
           writeMessage({ id, result: { tools: list } });
           log(`Listed tools (${tools.length})`);
@@ -218,19 +220,34 @@ const main = async () => {
         }
         try {
           const res = await tool.run(args);
+          const textContent =
+            typeof res.data === "string"
+              ? res.data
+              : JSON.stringify(res.data, null, 2);
           writeMessage({
             id,
             result: {
-              status: res.status,
-              data: res.data,
-              headers: res.headers,
-              rateLimit: res.rateLimit,
+              content: [{ type: "text", text: textContent }],
+              structuredContent: {
+                status: res.status,
+                data: res.data,
+                headers: res.headers,
+                rateLimit: res.rateLimit,
+              },
+              isError: false,
             },
           });
           log(`Tool executed: ${name} status=${res.status}`);
         } catch (err: unknown) {
           const errorMessage = err instanceof Error ? err.message : "Unknown error";
-          sendError(id, -32000, errorMessage, err);
+          writeMessage({
+            id,
+            result: {
+              content: [{ type: "text", text: errorMessage }],
+              structuredContent: { error: errorMessage },
+              isError: true,
+            },
+          });
           log("Error calling tool", name, errorMessage);
         }
         return;

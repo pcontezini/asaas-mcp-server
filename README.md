@@ -57,3 +57,4 @@ Exemplos de mensagens JSON-RPC (linha única):
 - Resolver alertas moderados do `npm audit`.
 - Opcional: resolver `$ref` do OpenAPI para enriquecer schemas de ferramentas.
 - Adicionar testes integrados reais (executar só se `SANDBOX_API_KEY` estiver set).  
+testador de mcp: npx @modelcontextprotocol/inspector node_modules/.bin/tsx src/server.ts
