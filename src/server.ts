@@ -25,8 +25,9 @@ const shouldLog = () =>
   (process.env.ASAAS_LOG ?? "").toLowerCase() === "debug" ||
   (process.env.DEBUG ?? "").toLowerCase().includes("asaas");
 
+// Default to line-delimited JSON; can force LSP framing with ASAAS_LSP_FRAMING=true.
 let useLspFraming =
-  (process.env.ASAAS_LSP_FRAMING ?? "").toLowerCase() !== "false";
+  (process.env.ASAAS_LSP_FRAMING ?? "").toLowerCase() === "true";
 
 const log = (...args: unknown[]) => {
   if (shouldLog()) {
@@ -46,11 +47,14 @@ const log = (...args: unknown[]) => {
 const writeMessage = (msg: JsonRpcResponse) => {
   const payload = { jsonrpc: "2.0", ...msg };
   const json = JSON.stringify(payload);
+  log("Sending", json.slice(0, 200));
   if (useLspFraming) {
     const bytes = Buffer.from(json, "utf8");
-    const header = `Content-Length: ${bytes.length}\r\n\r\n`;
-    output.write(header);
-    output.write(bytes);
+    const header = Buffer.from(
+      `Content-Length: ${bytes.length}\r\nContent-Type: application/json\r\n\r\n`,
+      "utf8",
+    );
+    output.write(Buffer.concat([header, bytes, Buffer.from("\r\n", "utf8")]));
   } else {
     output.write(`${json}\n`);
   }
@@ -88,7 +92,6 @@ const main = async () => {
 
   const toolLimitEnv = process.env.ASAAS_TOOL_LIMIT;
   const toolFilterEnv = process.env.ASAAS_TOOL_FILTER;
-  const minimalSchema = (process.env.ASAAS_SCHEMA_MINIMAL ?? "").toLowerCase() === "true";
   if (toolFilterEnv) {
     const filters = toolFilterEnv
       .split(",")
@@ -123,7 +126,7 @@ const main = async () => {
 
   // Keep event loop alive for debugging; interval cleared on exit automatically.
   const keepAlive = setInterval(() => {}, 1 << 30);
-  keepAlive.unref();
+  // keepAlive referenced to avoid exit on closed stdin; Codex should close us via SIGTERM if needed.
 
   input.on("data", async (chunk: Buffer) => {
     buffer = Buffer.concat([buffer, chunk]);
@@ -141,33 +144,61 @@ const main = async () => {
       log("Received method", method);
 
       if (method === "initialize") {
-        useLspFraming = true; // if we parsed a framed message, prefer framed responses
+        // Echo back protocol version if provided; otherwise default to DRAFT-2025-v3.
+        const requestedVersion =
+          (params as any)?.protocolVersion ?? "DRAFT-2025-v3";
         writeMessage({
           id,
           result: {
-            protocolVersion: "2024-06-10",
+            protocolVersion: requestedVersion,
             serverInfo: { name: "asaas-mcp", version: "0.1.0" },
-            capabilities: { tools: { list: true, call: true } },
+            capabilities: {
+              tools: { listChanged: false },
+            },
           },
         });
         return;
       }
 
-      if (method === "initialized") {
+      // Notifications we ignore
+      if (id === null || id === undefined) {
         return;
       }
 
       if (method === "list_tools" || method === "tools/list") {
         try {
+          const buildInputSchema = (tool: Tool) => {
+            const properties: Record<string, unknown> = {};
+            const required: string[] = [];
+            if (tool.operation.pathParams.length) {
+              properties.path = { type: "object", additionalProperties: true };
+              required.push("path");
+            }
+            if (tool.operation.queryParams.length) {
+              properties.query = { type: "object", additionalProperties: true };
+            }
+            // Always expose body key if the operation has a request body; mark required if needed.
+            if (tool.operation.requestBodyRequired) {
+              properties.body = { type: "object", additionalProperties: true };
+              required.push("body");
+            } else {
+              // allow optional body for operations without required body
+              properties.body = { type: "object", additionalProperties: true };
+            }
+            return {
+              type: "object",
+              properties,
+              required: required.length ? required : undefined,
+              additionalProperties: false,
+            };
+          };
+
           const list = tools.map((t) => ({
             name: t.name,
             description: t.description,
-            input_schema: minimalSchema
-              ? { type: "object", properties: {}, additionalProperties: true }
-              : t.schema,
-            output_schema: { type: "object", properties: {}, additionalProperties: true },
+            inputSchema: buildInputSchema(t),
           }));
-          writeMessage({ id, result: { tools: list, next_cursor: null } });
+          writeMessage({ id, result: { tools: list } });
           log(`Listed tools (${tools.length})`);
         } catch (err: unknown) {
           sendError(id, -32001, "Failed to list tools", err);
@@ -235,6 +266,9 @@ const main = async () => {
       }
     }
   });
+
+  // Keep alive indefinitely; the host (Codex) will SIGTERM/close stdio when needed.
+  await new Promise(() => {});
 };
 
 main().catch((err: unknown) => {
